@@ -50,7 +50,7 @@ function connectionOn(client: any, overrides: Record<string, unknown> = {}) {
 /** A client whose network steps are mocked; connectWebSocket hands out `sockets` in order. */
 function mockNetwork(client: any, sockets: TestWebSocket[]) {
   return {
-    authenticate: jest.spyOn(client, "authenticate").mockResolvedValue(true),
+    authenticate: jest.spyOn(client, "authenticate").mockImplementation(async (_host: string, sessionId: string) => sessionId),
     detectGeneration: jest.spyOn(client, "detectGeneration").mockResolvedValue(14),
     getSession: jest.spyOn(client, "getSession").mockResolvedValue("fresh"),
     connectWebSocket: sockets.reduce(
@@ -106,13 +106,13 @@ describe("a connection replaced during a reconnection attempt", () => {
     const client = createClient();
     const old = connectionOn(client);
     const candidate = new TestWebSocket();
-    const auth = deferred<boolean>();
+    const auth = deferred<string | null>();
     mockNetwork(client, [candidate]).authenticate.mockReturnValueOnce(auth.promise);
 
     const attempt = client.reconnect();
     const replacement = connectionOn(client, { hostname: "other", sessionId: "other", ws: new TestWebSocket() });
     const replacementWs = replacement.ws;
-    auth.resolve(true);
+    auth.resolve("stale");
 
     await expect(attempt).resolves.toBe(false);
     expect(replacement.ws).toBe(replacementWs);
@@ -125,15 +125,15 @@ describe("a connection replaced during a reconnection attempt", () => {
     const client = createClient();
     connectionOn(client);
     const candidate = new TestWebSocket();
-    const auth = deferred<boolean>();
+    const auth = deferred<string | null>();
     const network = mockNetwork(client, [candidate]);
-    network.authenticate.mockResolvedValueOnce(false).mockReturnValueOnce(auth.promise);
+    network.authenticate.mockResolvedValueOnce(null).mockReturnValueOnce(auth.promise);
 
     const attempt = client.reconnect();
     await new Promise((resolve) => setImmediate(resolve));
     const replacement = connectionOn(client, { hostname: "other", sessionId: "other", ws: new TestWebSocket() });
     const replacementWs = replacement.ws;
-    auth.resolve(true);
+    auth.resolve("fresh");
 
     await expect(attempt).resolves.toBe(false);
     expect(replacement.ws).toBe(replacementWs);
@@ -144,13 +144,13 @@ describe("a connection replaced during a reconnection attempt", () => {
   test("stops the attempt instead of starting a fresh session for the old server", async () => {
     const client = createClient();
     connectionOn(client);
-    const auth = deferred<boolean>();
+    const auth = deferred<string | null>();
     const network = mockNetwork(client, []);
     network.authenticate.mockReturnValueOnce(auth.promise);
 
     const attempt = client.reconnect();
     connectionOn(client, { hostname: "other", ws: new TestWebSocket() });
-    auth.resolve(false);
+    auth.resolve(null);
 
     await expect(attempt).resolves.toBe(false);
     expect(network.getSession).not.toHaveBeenCalled();
@@ -174,7 +174,7 @@ describe("a Foundry upgraded across the restart", () => {
     const client = createClient();
     const connection = connectionOn(client, { generation: 13 });
     const network = mockNetwork(client, [new TestWebSocket()]);
-    network.authenticate.mockResolvedValueOnce(false);
+    network.authenticate.mockResolvedValueOnce(null);
     network.detectGeneration.mockResolvedValue(null);
 
     await expect(client.reconnect()).resolves.toBe(true);
@@ -355,7 +355,7 @@ describe("connect() and chooseFoundryInstance() close sockets that fail to bind"
       clearTimeoutFn: (handle: NodeJS.Immediate) => clearImmediate(handle),
     });
     jest.spyOn(client, "getSession").mockResolvedValue("sid");
-    jest.spyOn(client, "authenticate").mockResolvedValue(true);
+    jest.spyOn(client, "authenticate").mockImplementation(async (_host: string, sessionId: string) => sessionId);
     jest.spyOn(client, "detectGeneration").mockResolvedValue(14);
     let next = 0;
     jest.spyOn(client, "connectWebSocket").mockImplementation(async () => {

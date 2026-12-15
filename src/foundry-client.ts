@@ -393,13 +393,18 @@ export class FoundryClient {
   }
 
   /**
-   * Perform POST /join to authenticate
+   * Perform POST /join to authenticate.
+   *
+   * Returns the session ID the login is bound to, or null if login failed. Foundry v14 (seen on
+   * 14.371) rotates the session on a successful login: the response sets a new `session` cookie
+   * and the session we sent is left unbound, so a socket opened with it gets a null game session.
+   * Servers that do not rotate send no session cookie, and the session we sent stays bound.
    */
   private async authenticate(
     hostname: string,
     sessionId: string,
     credential: FoundryCredential
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     let res: HttpsResponse;
     try {
       res = await this.httpsRequest({
@@ -425,13 +430,13 @@ export class FoundryClient {
       this.logger.error(
         `[FoundryClient] Authentication successful: ${parsed.message || ""}`.trim()
       );
-      return true;
+      return extractSessionIdFromCookies(res.headers["set-cookie"]) ?? sessionId;
     }
 
     this.logger.error(
       `[FoundryClient] Authentication failed for ${hostname}: ${res.statusCode} - ${data}`
     );
-    return false;
+    return null;
   }
 
   /**
@@ -854,13 +859,22 @@ export class FoundryClient {
 
     options.onCredentialResolved?.(resolved);
 
-    if (!(await this.authenticate(hostname, sessionId, resolved))) {
+    // From here on use the session the login was bound to, which may not be the one we sent
+    // (see authenticate). It is also the one returned, so the connection's later HTTP requests
+    // and reconnects carry it.
+    const boundSessionId = await this.authenticate(hostname, sessionId, resolved);
+    if (!boundSessionId) {
       return null;
     }
 
     const boundGeneration = await resolveGeneration();
-    const ws = await this.openBoundSocket(hostname, sessionId, boundGeneration, allowInsecureTls);
-    return { credential: resolved, sessionId, generation: boundGeneration, ws };
+    const ws = await this.openBoundSocket(
+      hostname,
+      boundSessionId,
+      boundGeneration,
+      allowInsecureTls
+    );
+    return { credential: resolved, sessionId: boundSessionId, generation: boundGeneration, ws };
   }
 
   private async attemptReconnect(connection: FoundryConnection): Promise<boolean> {

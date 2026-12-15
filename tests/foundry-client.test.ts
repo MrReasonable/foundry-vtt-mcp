@@ -122,7 +122,7 @@ describe("FoundryClient", () => {
       .rejects.toThrow("GET /join failed for host");
   });
 
-  test("authenticate returns true on success", async () => {
+  test("authenticate returns the session it sent when Foundry issues none", async () => {
     const https = createHttpsStub((req, callback) => {
       const res = new EventEmitter() as any;
       res.statusCode = 200;
@@ -139,7 +139,50 @@ describe("FoundryClient", () => {
       password: "pw",
       userid: "user",
     });
-    expect(success).toBe(true);
+    expect(success).toBe("sid");
+  });
+
+  // Foundry v14 (seen on 14.371) issues a new session cookie on a successful POST /join; the
+  // pre-login session is then unbound and a socket opened with it gets a null game session.
+  test("authenticate returns the session Foundry issues on login", async () => {
+    const https = createHttpsStub((_req, callback) => {
+      const res = new EventEmitter() as any;
+      res.statusCode = 200;
+      res.headers = {
+        "set-cookie": ["session=rotated; Path=/; HttpOnly", "device-user=123.abc; Path=/"],
+      };
+      callback(res);
+      res.emit("data", JSON.stringify({ status: "success", message: "JOIN.LoginSuccess" }));
+      res.emit("end");
+    });
+    const { client } = createClient({ https });
+
+    const sessionId = await (client as any).authenticate("host", "sid", {
+      _id: "x",
+      hostname: "host",
+      password: "pw",
+      userid: "user",
+    });
+    expect(sessionId).toBe("rotated");
+  });
+
+  test("connect opens the socket with the session issued on login and keeps it", async () => {
+    const creds = [{ _id: "a", hostname: "a", password: "p", userid: "u1", username: "API" }];
+    const { client } = createClient({ fs: { readFileSync: jest.fn(() => JSON.stringify(creds)) } });
+
+    jest.spyOn(client as any, "getSession").mockResolvedValue("pre-login");
+    jest.spyOn(client as any, "authenticate").mockResolvedValue("post-login");
+    jest.spyOn(client as any, "detectGeneration").mockResolvedValue(14);
+    const connectWebSocket = jest
+      .spyOn(client as any, "connectWebSocket")
+      .mockResolvedValue(new TestWebSocket("ws://a"));
+    jest.spyOn(client as any, "setupWebSocketHandlers").mockImplementation(() => undefined);
+    jest.spyOn(client as any, "waitForGameSession").mockResolvedValue(undefined);
+
+    await client.connect();
+
+    expect(connectWebSocket).toHaveBeenCalledWith("a", "post-login", 14, false);
+    expect((client as any).connection.sessionId).toBe("post-login");
   });
 
   test("authenticate allows insecure TLS from credentials", async () => {
@@ -166,7 +209,7 @@ describe("FoundryClient", () => {
     );
   });
 
-  test("authenticate returns false on failure", async () => {
+  test("authenticate returns null on failure", async () => {
     const https = createHttpsStub((_req, callback) => {
       const res = new EventEmitter() as any;
       res.statusCode = 401;
@@ -182,7 +225,7 @@ describe("FoundryClient", () => {
       password: "pw",
       userid: "user",
     });
-    expect(success).toBe(false);
+    expect(success).toBeNull();
   });
 
   test("authenticate rejects on request error", async () => {
@@ -528,7 +571,7 @@ describe("FoundryClient", () => {
     const { client } = createClient({ WebSocketCtor: TestWebSocket });
     const ws = new TestWebSocket("ws://host");
     (client as any).connection = { hostname: "host", credential: {}, sessionId: "stale", ws };
-    jest.spyOn(client as any, "authenticate").mockResolvedValue(true);
+    jest.spyOn(client as any, "authenticate").mockImplementation(async (_host: string, sessionId: string) => sessionId);
     jest.spyOn(client as any, "detectGeneration").mockResolvedValue(null);
     const getSession = jest.spyOn(client as any, "getSession").mockResolvedValue("fresh");
     const connectWebSocket = jest.spyOn(client as any, "connectWebSocket").mockResolvedValue(new TestWebSocket("ws://host"));
@@ -565,8 +608,8 @@ describe("FoundryClient", () => {
 
     const authenticate = jest
       .spyOn(client as any, "authenticate")
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(async (_host: string, sessionId: string) => sessionId);
     jest.spyOn(client as any, "detectGeneration").mockResolvedValue(null);
     const getSession = jest
       .spyOn(client as any, "getSession")
@@ -679,7 +722,7 @@ describe("FoundryClient", () => {
 
     jest.spyOn(client as any, "getSession").mockResolvedValue("sid");
     jest.spyOn(client as any, "fetchJoinUsers").mockResolvedValue([{ id: "u1", name: "API" }]);
-    const authenticate = jest.spyOn(client as any, "authenticate").mockResolvedValue(true);
+    const authenticate = jest.spyOn(client as any, "authenticate").mockImplementation(async (_host: string, sessionId: string) => sessionId);
     jest.spyOn(client as any, "detectGeneration").mockResolvedValue(14);
     jest.spyOn(client as any, "connectWebSocket").mockResolvedValue(new TestWebSocket("ws://a"));
     jest.spyOn(client as any, "setupWebSocketHandlers").mockImplementation(() => undefined);
@@ -701,7 +744,7 @@ describe("FoundryClient", () => {
 
     jest.spyOn(client as any, "getSession").mockResolvedValue("sid");
     jest.spyOn(client as any, "fetchJoinUsers").mockResolvedValue([{ id: "u7", name: "API" }]);
-    const authenticate = jest.spyOn(client as any, "authenticate").mockResolvedValue(true);
+    const authenticate = jest.spyOn(client as any, "authenticate").mockImplementation(async (_host: string, sessionId: string) => sessionId);
     jest.spyOn(client as any, "detectGeneration").mockResolvedValue(14);
     jest.spyOn(client as any, "connectWebSocket").mockResolvedValue(new TestWebSocket("ws://a"));
     jest.spyOn(client as any, "setupWebSocketHandlers").mockImplementation(() => undefined);
@@ -727,7 +770,7 @@ describe("FoundryClient", () => {
     const fetchJoinUsers = jest
       .spyOn(client as any, "fetchJoinUsers")
       .mockResolvedValue([{ id: "u1", name: "API" }]);
-    jest.spyOn(client as any, "authenticate").mockResolvedValue(true);
+    jest.spyOn(client as any, "authenticate").mockImplementation(async (_host: string, sessionId: string) => sessionId);
     jest.spyOn(client as any, "connectWebSocket").mockResolvedValue(new TestWebSocket("ws://a"));
     jest.spyOn(client as any, "setupWebSocketHandlers").mockImplementation(() => undefined);
     const waitForGameSession = jest
@@ -748,7 +791,7 @@ describe("FoundryClient", () => {
 
     jest.spyOn(client as any, "getSession").mockResolvedValue("sid");
     jest.spyOn(client as any, "fetchJoinUsers").mockResolvedValue([{ id: "u7", name: "API" }]);
-    jest.spyOn(client as any, "authenticate").mockResolvedValue(true);
+    jest.spyOn(client as any, "authenticate").mockImplementation(async (_host: string, sessionId: string) => sessionId);
     const connectWebSocket = jest
       .spyOn(client as any, "connectWebSocket")
       .mockResolvedValue(new TestWebSocket("ws://a"));
@@ -767,7 +810,7 @@ describe("FoundryClient", () => {
     jest.spyOn(client as any, "detectGeneration").mockResolvedValue(14);
     jest.spyOn(client as any, "getSession").mockResolvedValue("sid");
     jest.spyOn(client as any, "fetchJoinUsers").mockResolvedValue([{ id: "u1", name: "API" }]);
-    jest.spyOn(client as any, "authenticate").mockResolvedValue(false);
+    jest.spyOn(client as any, "authenticate").mockResolvedValue(null);
 
     await expect(client.connect()).rejects.toThrow("Failed to connect to any Foundry server");
     expect(client.getCredentialsInfo()[0]).toMatchObject({ userid: "u1" });
@@ -787,8 +830,8 @@ describe("FoundryClient", () => {
 
     jest.spyOn(client as any, "getSession").mockResolvedValue("sid");
     jest.spyOn(client as any, "authenticate")
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(async (_host: string, sessionId: string) => sessionId);
     jest.spyOn(client as any, "detectGeneration").mockResolvedValue(14);
     jest.spyOn(client as any, "connectWebSocket")
       .mockResolvedValue(new TestWebSocket("ws://b"));
@@ -804,7 +847,7 @@ describe("FoundryClient", () => {
     const { client } = createClient({ fs: { readFileSync: jest.fn(() => JSON.stringify(creds)) } });
 
     jest.spyOn(client as any, "getSession").mockResolvedValue("sid");
-    jest.spyOn(client as any, "authenticate").mockResolvedValue(false);
+    jest.spyOn(client as any, "authenticate").mockResolvedValue(null);
 
     await expect(client.connect()).rejects.toThrow("Failed to connect to any Foundry server");
   });
@@ -825,7 +868,7 @@ describe("FoundryClient", () => {
     };
 
     jest.spyOn(client as any, "getSession").mockResolvedValue("sid");
-    jest.spyOn(client as any, "authenticate").mockResolvedValue(true);
+    jest.spyOn(client as any, "authenticate").mockImplementation(async (_host: string, sessionId: string) => sessionId);
     jest.spyOn(client as any, "detectGeneration").mockResolvedValue(13);
     jest.spyOn(client as any, "connectWebSocket").mockResolvedValue(new TestWebSocket("ws://b"));
     jest.spyOn(client as any, "setupWebSocketHandlers").mockImplementation(() => undefined);
