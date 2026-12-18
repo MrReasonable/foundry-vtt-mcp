@@ -1158,17 +1158,31 @@ export class FoundryClient {
   /**
    * Request world data from Foundry
    * This is the generic method that handles the WebSocket communication pattern.
+   *
+   * Foundry limits how often each user may ask, over all of that user's connections. Instead of the
+   * world it then answers `{ retryAfter }`, in milliseconds, so wait that long and ask again.
    * @returns The full world data response object
    */
   async requestWorldData(): Promise<Record<string, unknown>> {
-    this.requireSocket();
-    this.logger.error("[FoundryClient] Requesting world data...");
-    const payload = await this.emitWithAck("world", [], {
-      timeoutMs: ACK_TIMEOUT_MS,
-      label: "world",
-      timeoutMessage: "Timeout waiting for world data (30s)",
-    });
-    return payload[0] as Record<string, unknown>;
+    const giveUpAt = Date.now() + ACK_TIMEOUT_MS;
+    for (;;) {
+      this.requireSocket();
+      this.logger.error("[FoundryClient] Requesting world data...");
+      const payload = await this.emitWithAck("world", [], {
+        timeoutMs: ACK_TIMEOUT_MS,
+        label: "world",
+        timeoutMessage: "Timeout waiting for world data (30s)",
+      });
+      const worldData = payload[0] as Record<string, unknown>;
+
+      const { retryAfter } = worldData;
+      if (typeof retryAfter !== "number") return worldData;
+      if (Date.now() + retryAfter > giveUpAt) {
+        throw new Error("Foundry was asked for the world too often and wants a longer wait. Try again in a minute.");
+      }
+      this.logger.error(`[FoundryClient] Foundry asked to wait ${retryAfter} ms before sending the world`);
+      await new Promise((resolve) => setTimeout(resolve, retryAfter));
+    }
   }
 
   /** Drop everything cached for the current connection: the world and the folder and user name lookups. */
