@@ -60,6 +60,8 @@ import {
   type SessionPayload,
 } from "./core/socket-protocol.js";
 import { AckDispatcher } from "./core/ack-dispatcher.js";
+import { EventQueue, type EventBatch } from "./core/event-queue.js";
+import { eventsFromFrame, isDocumentBroadcast, type EventType } from "./core/foundry-events.js";
 import { selectSocketConnection } from "./core/socket-connection.js";
 import { parseFoundryGeneration } from "./core/version.js";
 import {
@@ -114,6 +116,9 @@ const ACK_TIMEOUT_MS = 30000;
 
 /** Time to wait for the game session to bind, and for the join-data reply. */
 const SOCKET_SETUP_TIMEOUT_MS = 10000;
+
+/** Longest waitForEvents wait. MCP clients commonly give up on a tool call after 60s. */
+const EVENT_WAIT_MS = 45000;
 
 /** Silence allowed on a file upload or download, which can pause longer than a small API call. */
 const TRANSFER_TIMEOUT_MS = 60000;
@@ -201,6 +206,8 @@ export class FoundryClient {
   private folderNames = new CachedLookup<Map<string, string>>();
   /** User `_id` to name, from one index read; cleared on reconnect, instance switch and User writes. */
   private userNames = new CachedLookup<Map<string, string>>();
+  /** Other users' changes in the connected world, for waitForEvents. */
+  private events: EventQueue;
   /** Bumped on every invalidation so a fetch that began earlier cannot store stale data. */
   private worldSnapshotEpoch = 0;
   private wsLogger: WebSocketLogger;
@@ -240,6 +247,11 @@ export class FoundryClient {
     this.setTimeoutFn = deps.setTimeoutFn || setTimeout;
     this.clearTimeoutFn = deps.clearTimeoutFn || clearTimeout;
     this.logger = deps.logger || console;
+    this.events = new EventQueue({
+      now: this.now,
+      setTimeoutFn: this.setTimeoutFn,
+      clearTimeoutFn: this.clearTimeoutFn,
+    });
   }
 
   /**
@@ -508,6 +520,8 @@ export class FoundryClient {
     });
 
     const acks = this.ackDispatcher(ws, true);
+    /** The user this socket is bound to, as Foundry reports it. */
+    let ownUserId: string | null = null;
     ws.on("message", (data) => {
       const message = data.toString();
       this.wsLogger.logInbound(message);
@@ -523,11 +537,36 @@ export class FoundryClient {
         return;
       }
 
+      if (isDocumentBroadcast(message)) {
+        this.queueEvents(ws, message, ownUserId);
+        return;
+      }
+
       if (isSessionEvent(message)) {
+        ownUserId = parseSessionPayload(message).userId;
         this.logger.error("[FoundryClient] Received session event, connection ready");
         return;
       }
     });
+  }
+
+  /**
+   * Queue what other users did in a document broadcast. Foundry does not send a change back to
+   * the socket that made it, but the MCP user can be logged in more than once (one server runs
+   * per MCP client), and those changes do arrive here, so they are dropped by user id.
+   */
+  private queueEvents(ws: WebSocket, message: string, ownUserId: string | null): void {
+    // A replaced socket can still deliver frames while it closes, from what may be another world.
+    if (this.connection?.ws !== ws) return;
+
+    const self = ownUserId ?? this.connection.credential.userid;
+    try {
+      this.events.push(eventsFromFrame(message).filter((event) => event.user_id !== self));
+    } catch (error) {
+      // An unreadable frame must not take the socket's handler down, but its events are lost.
+      this.logger.error(`[FoundryClient] Could not read a document broadcast: ${errorMessage(error)}`);
+      this.events.noteGap();
+    }
   }
 
   /**
@@ -957,6 +996,8 @@ export class FoundryClient {
 
     connection.ws = ws;
     this.resetConnectionState();
+    // Foundry does not replay what happened while the socket was down.
+    this.events.noteGap();
     connection.sessionId = sessionId;
     connection.generation = generation;
     this.logger.error("[FoundryClient] Reconnection successful");
@@ -1036,6 +1077,7 @@ export class FoundryClient {
     this.logger.error(`[FoundryClient] Connecting to instance: ${credential._id} (${hostname})...`);
 
     this.resetConnectionState();
+    this.events.clear();
 
     // Disconnect existing connection if any
     if (this.connection) {
@@ -1768,6 +1810,57 @@ export class FoundryClient {
   }
 
   /**
+   * What other users did after the event `since`, or the next thing they do within 45 seconds.
+   * @param options.since - last_event_id of the previous call; omit for everything still queued
+   * @param options.types - Only these event types
+   * @param options.user - Only changes made by this user (id or name)
+   */
+  async waitForEvents(options: { since?: number; types?: EventType[]; user?: string } = {}): Promise<EventBatch> {
+    const { since, types, user } = options;
+    const userId = user ? await this.findUserId(user) : null;
+
+    const batch = await this.events.wait(
+      since,
+      (event) => (!types || types.includes(event.type)) && (!userId || event.user_id === userId),
+      EVENT_WAIT_MS
+    );
+    if (batch.events.length === 0) return batch;
+
+    // Names are added on the way out: the queue is filled from a socket handler that cannot wait
+    // for a lookup. If this lookup fails the caller still has its cursor, so nothing is lost.
+    const names = await this.loadUserNames();
+    return {
+      ...batch,
+      events: batch.events.map((event) => ({ ...event, user: names.get(event.user_id ?? "") ?? null })),
+    };
+  }
+
+  private loadUserNames(): Promise<Map<string, string>> {
+    return this.userNames.get(async () => buildNameMap(await this.queryWorldDocuments("users", {}, ["_id", "name"])));
+  }
+
+  /** The id of a user given by id or name (exact, then ignoring case). Throws when there is not exactly one. */
+  private async findUserId(user: string): Promise<string> {
+    const search = (names: Map<string, string>): string[] => {
+      if (names.has(user)) return [user];
+      const idsWhere = (test: (name: string) => boolean) => [...names].filter(([, name]) => test(name)).map(([id]) => id);
+      const exact = idsWhere((name) => name === user);
+      return exact.length > 0 ? exact : idsWhere((name) => name.toLowerCase() === user.toLowerCase());
+    };
+
+    let ids = search(await this.loadUserNames());
+    if (ids.length === 0) {
+      // The cached names predate users that someone else added or renamed: look once more.
+      this.userNames.clear();
+      ids = search(await this.loadUserNames());
+    }
+    if (ids.length === 1) return ids[0];
+    throw new Error(
+      ids.length === 0 ? `No Foundry user matches "${user}"` : `Several Foundry users match "${user}"; use the user's id`
+    );
+  }
+
+  /**
    * Upload a file to FoundryVTT
    * @param options.target - The target directory path (e.g., "worlds/myworld/assets/avatars")
    * @param options.filename - The filename to use for the uploaded file
@@ -2103,6 +2196,7 @@ export class FoundryClient {
   disconnect(): void {
     this.cancelRetry();
     this.resetConnectionState();
+    this.events.clear();
     if (this.connection) {
       this.connection.ws.close();
       this.connection = null;

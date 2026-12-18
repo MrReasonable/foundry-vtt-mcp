@@ -90,6 +90,18 @@ Returns `{ total, offset, returned, next_offset, documents }` (`next_offset` is 
 - Primary: `Actor`, `Item`, `Scene`, `JournalEntry`, `Folder`, `User`, `Playlist`, `Macro`, `RollTable`, `Cards`, `ChatMessage`
 - Embedded: `Combat`, `Combatant`, `ActiveEffect`, `Drawing`, `MeasuredTemplate`, `Note`, `Tile`, `Token`, `Wall`, `AmbientLight`, `AmbientSound`
 
+### Live Events
+
+#### `wait_for_events`
+
+Returns `{ events, last_event_id, missed, more }`: what other users did since an event id, or the next thing they do within 45 seconds. Your own user's changes are left out.
+
+- `since_event_id` (int): `last_event_id` from the previous call; omit on the first
+- `event_types` (string[]): any of `chat_message`, `dice_roll`, `token_move`, `door_change`, `scene_flag_change`
+- `user` (string): only this user's changes, by id or name
+
+To follow a session, call it in a loop with the last `last_event_id`. `missed: true` means events were lost, so re-read what you track. Keep `whisper` and `blind` messages secret.
+
 ### Instance Management
 
 | Tool | Purpose |

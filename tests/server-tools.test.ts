@@ -30,7 +30,7 @@ describe("server tools", () => {
   });
 
   test("the tool list stays under its byte budget", () => {
-    expect(JSON.stringify(createToolDefinitions()).length).toBeLessThan(12000);
+    expect(JSON.stringify(createToolDefinitions()).length).toBeLessThan(13200);
   });
 
   test("collection is an enum of the 13 collections on both read tools", () => {

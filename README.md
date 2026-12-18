@@ -225,6 +225,35 @@ Permanently delete documents from FoundryVTT. **This cannot be undone.**
 }
 ```
 
+### Live Events
+
+#### `wait_for_events`
+
+Returns what other users did in the world since an event ID, or waits up to 45 seconds for something new. The server queues events from the moment it connects, so nothing is lost between calls. Changes made by the MCP user are left out, including those from another session logged in as the same user.
+
+**Parameters (all optional):**
+- `since_event_id` (integer): `last_event_id` from the previous response. Omit it on the first call to get everything still queued.
+- `event_types` (string[]): Only these types (see the table). Defaults to all.
+- `user` (string): Only changes made by this user, given by ID or name.
+
+**Response:** `{ events, last_event_id, missed, more }`
+- `events`: Oldest first, at most 100. Empty when nothing matched within 45 seconds.
+- `last_event_id`: Pass it as `since_event_id` next time. It moves past events your filters left out, too.
+- `missed`: `true` when events after `since_event_id` may have been lost: the connection dropped, the server restarted, the instance was switched, or more than 1000 events were queued. Read the documents you track again.
+- `more`: `true` when more matching events are already queued.
+
+Every event has `id`, `time` (when it arrived, ISO 8601 UTC), `type`, `user` and `user_id` (who made the change).
+
+| `type` | When | Other fields |
+|--------|------|--------------|
+| `chat_message` | A message without rolls is posted | `message_id`, `text` (no HTML, cut at 2000 characters), and when set `speaker`, `flavor`, `whisper` (user IDs), `blind` |
+| `dice_roll` | A message with rolls is posted | As above, plus `rolls`: `[{ formula, total, dice: [{ faces, results }] }]`, with only the dice that counted |
+| `token_move` | A token changes position | `scene_id`, `token_id`, and those of `x`, `y`, `elevation`, `level` that changed |
+| `door_change` | A door opens, closes, locks or changes type | `scene_id`, `wall_id`, `state` (`closed`, `open`, `locked`) and/or `door_type` (`none`, `door`, `secret`) |
+| `scene_flag_change` | Flags on a scene are set or removed | `scene_id`, `flags` (values set), `removed_flags` (dotted paths) |
+
+Foundry sends whispers and blind rolls to every connected client and hides them in its interface, so they appear here whoever they were meant for. Check `whisper` and `blind` before repeating one.
+
 ### Instance Management
 
 #### `show_credentials`
