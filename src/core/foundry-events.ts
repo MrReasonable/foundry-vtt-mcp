@@ -11,12 +11,23 @@
 // effects, so both must be read or ordinary changes go missing. v13 only has the first form.
 // A <response> is { type, action, operation, result, userId }: `result` holds the created
 // documents, or only the changed fields of updated ones.
+//
+// Modules also talk to each other without changing a document. Foundry relays what a module
+// emits to every socket in the world (handleCustomSocket in 14.371's sockets.mjs):
+//
+//   42["module.<id>", <data>, <sender's user id>]
 
 import { htmlToText } from "./summary-fields.js";
 
-export const EVENT_TYPES = ["chat_message", "dice_roll", "token_move", "door_change", "scene_flag_change"] as const;
+export const EVENT_TYPES = ["chat_message", "dice_roll", "token_move", "door_change", "scene_flag_change", "module_message"] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/**
+ * What a caller gets without naming types. Module messages are left out: they mean nothing
+ * without knowing the module, and some modules send them constantly.
+ */
+export const DEFAULT_EVENT_TYPES: readonly EventType[] = EVENT_TYPES.filter((type) => type !== "module_message");
 
 /** `type` and `user_id` are always present; the other fields depend on the type. */
 export interface FoundryEvent {
@@ -31,6 +42,9 @@ type Doc = Record<string, unknown>;
 /** Longest message text in an event. The whole message is a get_document away. */
 const MAX_TEXT_LENGTH = 2000;
 
+/** Longest module data, as JSON, in an event. Modules may relay whole images this way. */
+const MAX_MODULE_DATA_LENGTH = 2000;
+
 /** What counts as a move. Foundry also animates size changes as movement; those are not one here. */
 const POSITION_FIELDS = ["x", "y", "elevation", "level"];
 
@@ -38,20 +52,37 @@ const POSITION_FIELDS = ["x", "y", "elevation", "level"];
 const DOOR_STATES = ["closed", "open", "locked"];
 const DOOR_TYPES = ["none", "door", "secret"];
 
-const DOCUMENT_BROADCAST = /^42\["modifyDocument(?:Batch)?",/;
+const EVENT_FRAME = /^42\["(?:modifyDocument(?:Batch)?|module\.[^"]+)",/;
 
-/** True for both broadcast forms. Checked on the prefix, so other frames are never parsed. */
-export function isDocumentBroadcast(frame: string): boolean {
-  return DOCUMENT_BROADCAST.test(frame);
+/** True for frames that may hold events. Checked on the prefix, so other frames are never parsed. */
+export function isEventFrame(frame: string): boolean {
+  return EVENT_FRAME.test(frame);
 }
 
 /** The events in one frame, in order. Frames and changes that are not events give []. Throws on broken JSON. */
 export function eventsFromFrame(frame: string): FoundryEvent[] {
-  if (!isDocumentBroadcast(frame)) return [];
+  if (!isEventFrame(frame)) return [];
 
-  const [name, payload] = JSON.parse(frame.slice(2)) as [string, Doc | null];
+  const [name, payload, senderId] = JSON.parse(frame.slice(2)) as [string, Doc | null, unknown];
+  if (name.startsWith("module.")) return [moduleEvent(name.slice("module.".length), payload, senderId)];
+
   const responses = name === "modifyDocumentBatch" ? payload?.results : [payload];
   return Array.isArray(responses) ? responses.flatMap(eventsFromResponse) : [];
+}
+
+function moduleEvent(module: string, data: unknown, senderId: unknown): FoundryEvent {
+  const event: FoundryEvent = {
+    type: "module_message",
+    user_id: typeof senderId === "string" ? senderId : null,
+    module,
+    data: data ?? null,
+  };
+  // Cutting JSON short would leave something unreadable, so it is all or nothing.
+  if (JSON.stringify(event.data).length > MAX_MODULE_DATA_LENGTH) {
+    event.data = null;
+    event.data_omitted = true;
+  }
+  return event;
 }
 
 function eventsFromResponse(response: Doc | null): FoundryEvent[] {

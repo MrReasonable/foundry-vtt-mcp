@@ -172,3 +172,29 @@ describe("eventsFromFrame", () => {
     expect(single({ type: "Token", error: { message: "no" } })).toEqual([]);
   });
 });
+
+describe("module messages", () => {
+  // Foundry relays these as [channel, data, sender's user id] (handleCustomSocket, 14.371).
+  const relay = (...args: unknown[]) => eventsFromFrame(`42${JSON.stringify(args)}`);
+
+  test("a module's socket message says which module sent it, what, and who", () => {
+    expect(relay("module.XCard", { event: "XCard" }, USER)).toEqual([
+      { type: "module_message", user_id: USER, module: "XCard", data: { event: "XCard" } },
+    ]);
+  });
+
+  test("a message without data still arrives", () => {
+    expect(relay("module.bell", null, USER)).toEqual([{ type: "module_message", user_id: USER, module: "bell", data: null }]);
+  });
+
+  test("large data is left out, and says so", () => {
+    expect(relay("module.maps", { blob: "x".repeat(5000) }, USER)).toEqual([
+      { type: "module_message", user_id: USER, module: "maps", data: null, data_omitted: true },
+    ]);
+  });
+
+  test("other socket traffic is not a module message", () => {
+    expect(relay("userActivity", USER, {})).toEqual([]);
+    expect(relay("system.liminal-horror", { a: 1 }, USER)).toEqual([]);
+  });
+});

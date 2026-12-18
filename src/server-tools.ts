@@ -327,7 +327,7 @@ export const waitForEventsTool = {
       event_types: {
         type: "array",
         items: { type: "string", enum: [...EVENT_TYPES] },
-        description: "Only these types. Default all. A chat message with rolls is a dice_roll only.",
+        description: "Only these types. Default all but module_message (module socket data). A chat message with rolls is a dice_roll only.",
       },
       user: { type: "string", description: "Only changes made by this user (id or name)." },
     },

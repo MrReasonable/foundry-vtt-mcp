@@ -233,7 +233,7 @@ Returns what other users did in the world since an event ID, or waits up to 45 s
 
 **Parameters (all optional):**
 - `since_event_id` (integer): `last_event_id` from the previous response. Omit it on the first call to get everything still queued.
-- `event_types` (string[]): Only these types (see the table). Defaults to all.
+- `event_types` (string[]): Only these types (see the table). Defaults to all except `module_message`.
 - `user` (string): Only changes made by this user, given by ID or name.
 
 **Response:** `{ events, last_event_id, missed, more }`
@@ -251,6 +251,7 @@ Every event has `id`, `time` (when it arrived, ISO 8601 UTC), `type`, `user` and
 | `token_move` | A token changes position | `scene_id`, `token_id`, and those of `x`, `y`, `elevation`, `level` that changed |
 | `door_change` | A door opens, closes, locks or changes type | `scene_id`, `wall_id`, `state` (`closed`, `open`, `locked`) and/or `door_type` (`none`, `door`, `secret`) |
 | `scene_flag_change` | Flags on a scene are set or removed | `scene_id`, `flags` (values set), `removed_flags` (dotted paths) |
+| `module_message` | A module sends a message to the other clients without changing a document. Only returned when asked for | `module` (its id), `data` (`null` with `data_omitted: true` when over 2000 characters of JSON) |
 
 Foundry sends whispers and blind rolls to every connected client and hides them in its interface, so they appear here whoever they were meant for. Check `whisper` and `blind` before repeating one.
 

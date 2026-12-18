@@ -52,7 +52,7 @@ describe("wait_for_events", () => {
     const tool = createToolDefinitions().find((t) => t.name === "wait_for_events") as any;
     expect(tool.inputSchema.required).toEqual([]);
     expect(tool.inputSchema.properties.event_types.items.enum).toEqual([
-      "chat_message", "dice_roll", "token_move", "door_change", "scene_flag_change",
+      "chat_message", "dice_roll", "token_move", "door_change", "scene_flag_change", "module_message",
     ]);
   });
 
@@ -112,6 +112,16 @@ describe("wait_for_events", () => {
     expect((await call({ user: 5 })).error).toContain("'user' must be");
   });
 
+  test("module messages come only when asked for, because some modules send them constantly", async () => {
+    const { ws, call } = connected();
+    ws.emit("message", `42["module.XCard",{"event":"XCard"},"${MARA}"]`);
+    say(ws, MARA, "hi");
+    expect((await call()).events.map((e: any) => e.type)).toEqual(["chat_message"]);
+    expect((await call({ event_types: ["module_message"] })).events).toEqual([
+      expect.objectContaining({ module: "XCard", data: { event: "XCard" }, user: "Mara", user_id: MARA }),
+    ]);
+  });
+
   test("a reconnect ends the wait and reports missed", async () => {
     const { client, call } = connected();
     const waiting = call();
@@ -147,6 +157,6 @@ describe("wait_for_events", () => {
     await new Promise((resolve) => setImmediate(resolve));
     ws.emit("message", '42["modifyDocument",{');
     await expect(waiting).resolves.toMatchObject({ missed: true });
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("Could not read a document broadcast"));
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("Could not read an event broadcast"));
   });
 });

@@ -61,7 +61,7 @@ import {
 } from "./core/socket-protocol.js";
 import { AckDispatcher } from "./core/ack-dispatcher.js";
 import { EventQueue, type EventBatch } from "./core/event-queue.js";
-import { eventsFromFrame, isDocumentBroadcast, type EventType } from "./core/foundry-events.js";
+import { DEFAULT_EVENT_TYPES, eventsFromFrame, isEventFrame, type EventType } from "./core/foundry-events.js";
 import { selectSocketConnection } from "./core/socket-connection.js";
 import { parseFoundryGeneration } from "./core/version.js";
 import {
@@ -537,7 +537,7 @@ export class FoundryClient {
         return;
       }
 
-      if (isDocumentBroadcast(message)) {
+      if (isEventFrame(message)) {
         this.queueEvents(ws, message, ownUserId);
         return;
       }
@@ -551,7 +551,7 @@ export class FoundryClient {
   }
 
   /**
-   * Queue what other users did in a document broadcast. Foundry does not send a change back to
+   * Queue what other users did in a document broadcast or module message. Foundry does not send a change back to
    * the socket that made it, but the MCP user can be logged in more than once (one server runs
    * per MCP client), and those changes do arrive here, so they are dropped by user id.
    */
@@ -564,7 +564,7 @@ export class FoundryClient {
       this.events.push(eventsFromFrame(message).filter((event) => event.user_id !== self));
     } catch (error) {
       // An unreadable frame must not take the socket's handler down, but its events are lost.
-      this.logger.error(`[FoundryClient] Could not read a document broadcast: ${errorMessage(error)}`);
+      this.logger.error(`[FoundryClient] Could not read an event broadcast: ${errorMessage(error)}`);
       this.events.noteGap();
     }
   }
@@ -1812,16 +1812,16 @@ export class FoundryClient {
   /**
    * What other users did after the event `since`, or the next thing they do within 45 seconds.
    * @param options.since - last_event_id of the previous call; omit for everything still queued
-   * @param options.types - Only these event types
+   * @param options.types - Only these event types; defaults to all but module_message
    * @param options.user - Only changes made by this user (id or name)
    */
   async waitForEvents(options: { since?: number; types?: EventType[]; user?: string } = {}): Promise<EventBatch> {
-    const { since, types, user } = options;
+    const { since, types = DEFAULT_EVENT_TYPES, user } = options;
     const userId = user ? await this.findUserId(user) : null;
 
     const batch = await this.events.wait(
       since,
-      (event) => (!types || types.includes(event.type)) && (!userId || event.user_id === userId),
+      (event) => types.includes(event.type) && (!userId || event.user_id === userId),
       EVENT_WAIT_MS
     );
     if (batch.events.length === 0) return batch;

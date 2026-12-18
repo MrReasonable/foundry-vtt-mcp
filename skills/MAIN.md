@@ -97,7 +97,7 @@ Returns `{ total, offset, returned, next_offset, documents }` (`next_offset` is 
 Returns `{ events, last_event_id, missed, more }`: what other users did since an event id, or the next thing they do within 45 seconds. Your own user's changes are left out.
 
 - `since_event_id` (int): `last_event_id` from the previous call; omit on the first
-- `event_types` (string[]): any of `chat_message`, `dice_roll`, `token_move`, `door_change`, `scene_flag_change`
+- `event_types` (string[]): any of `chat_message`, `dice_roll`, `token_move`, `door_change`, `scene_flag_change`, `module_message` (module socket data; only when listed here)
 - `user` (string): only this user's changes, by id or name
 
 To follow a session, call it in a loop with the last `last_event_id`. `missed: true` means events were lost, so re-read what you track. Keep `whisper` and `blind` messages secret.
