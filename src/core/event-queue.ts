@@ -60,7 +60,10 @@ export class EventQueue {
       this.events.push({ id: ++this.lastId, time, ...event });
     }
     const dropped = this.events.splice(0, Math.max(0, this.events.length - MAX_BUFFERED_EVENTS));
-    if (dropped.length > 0) this.lostThrough = dropped[dropped.length - 1].id;
+    if (dropped.length > 0) {
+      // Never move back: what is dropped can be older than a gap that callers must still hear about.
+      this.lostThrough = Math.max(this.lostThrough, dropped[dropped.length - 1].id);
+    }
     this.wake();
   }
 

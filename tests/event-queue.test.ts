@@ -116,6 +116,20 @@ describe("EventQueue", () => {
     expect(await settled(queue.wait(batch.last_event_id, all, 45000))).toBe(false);
   });
 
+  test("a gap is still reported after a full queue drops older events", async () => {
+    const queue = createQueue();
+    queue.push(Array.from({ length: MAX_BUFFERED_EVENTS }, (_, i) => move(`t${i}`)));
+    const { last_event_id } = await queue.wait(START + MAX_BUFFERED_EVENTS - 1, all, 45000);
+
+    queue.noteGap();
+    queue.push([move("after")]);
+
+    await expect(queue.wait(last_event_id, all, 45000)).resolves.toMatchObject({
+      missed: true,
+      events: [{ token_id: "after" }],
+    });
+  });
+
   test("clear drops the queued events and counts as a gap", async () => {
     const queue = createQueue();
     queue.push([move("a")]);
