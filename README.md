@@ -239,7 +239,7 @@ Returns what other users did in the world since an event ID, or waits up to 45 s
 **Response:** `{ events, last_event_id, missed, more }`
 - `events`: Oldest first, at most 100. Empty when nothing matched within 45 seconds.
 - `last_event_id`: Pass it as `since_event_id` next time. It moves past events your filters left out, too.
-- `missed`: `true` when events after `since_event_id` may have been lost: the connection dropped, the server restarted, the instance was switched, or more than 1000 events were queued. Read the documents you track again.
+- `missed`: `true` when events after `since_event_id` may have been lost: the connection dropped, the server restarted, the instance was switched, or more than 1000 events were queued. Module messages have a 1000 limit of their own, so a busy module cannot push out other events, and dropped ones only count as missed when you ask for `module_message`. Read the documents you track again.
 - `more`: `true` when more matching events are already queued.
 
 Every event has `id`, `time` (when it arrived, ISO 8601 UTC), `type`, `user` and `user_id` (who made the change).

@@ -1,6 +1,10 @@
-import type { FoundryEvent } from "./foundry-events.js";
+import { EVENT_TYPES, type EventType, type FoundryEvent } from "./foundry-events.js";
 
-/** Events kept for callers that are not waiting right now; beyond this the oldest are dropped. */
+/**
+ * Events kept for callers that are not waiting right now; beyond this the oldest are dropped.
+ * Module messages are counted apart from all other events, with the same limit: some modules
+ * send them constantly, and would otherwise push out the chat, rolls and moves.
+ */
 export const MAX_BUFFERED_EVENTS = 1000;
 
 /** Most events one read returns, so a busy backlog cannot flood the caller's context. */
@@ -24,6 +28,8 @@ export interface EventBatch {
 
 export type EventFilter = (event: FoundryEvent) => boolean;
 
+const isModuleMessage: EventFilter = (event) => event.type === "module_message";
+
 /**
  * A bounded queue of events that callers read with a cursor, waiting when there is nothing new.
  * Reading does not consume: several callers can each follow the queue with their own cursor.
@@ -37,6 +43,8 @@ export class EventQueue {
   private lastId: number;
   /** A cursor below this id may have lost events: dropped, or never received. */
   private lostThrough: number;
+  /** The same for dropped module messages, which only matter to callers who want them. */
+  private moduleMessagesLostThrough = 0;
   private waiters = new Set<() => void>();
   private now: () => number;
   private setTimeoutFn: typeof setTimeout;
@@ -59,12 +67,20 @@ export class EventQueue {
     for (const event of events) {
       this.events.push({ id: ++this.lastId, time, ...event });
     }
-    const dropped = this.events.splice(0, Math.max(0, this.events.length - MAX_BUFFERED_EVENTS));
-    if (dropped.length > 0) {
-      // Never move back: what is dropped can be older than a gap that callers must still hear about.
-      this.lostThrough = Math.max(this.lostThrough, dropped[dropped.length - 1].id);
-    }
+    // Never move back: what is dropped can be older than a gap that callers must still hear about.
+    this.lostThrough = Math.max(this.lostThrough, this.dropOldest((event) => !isModuleMessage(event)));
+    this.moduleMessagesLostThrough = Math.max(this.moduleMessagesLostThrough, this.dropOldest(isModuleMessage));
     this.wake();
+  }
+
+  /** Cut the events of one kind down to the limit. Returns the id of the last one dropped, or 0. */
+  private dropOldest(isOfKind: EventFilter): number {
+    const ofKind = this.events.filter(isOfKind);
+    const excess = ofKind.length - MAX_BUFFERED_EVENTS;
+    if (excess <= 0) return 0;
+    const lastDropped = ofKind[excess - 1].id;
+    this.events = this.events.filter((event) => event.id > lastDropped || !isOfKind(event));
+    return lastDropped;
   }
 
   /**
@@ -85,14 +101,20 @@ export class EventQueue {
   /**
    * The matching events after `since` (everything queued when undefined). When there are none,
    * wait for one, for a gap, or for `timeoutMs` to pass, which gives an empty batch.
+   * `types` is apart from `matches` because it also decides which dropped events count as missed.
    */
-  async wait(since: number | undefined, matches: EventFilter, timeoutMs: number): Promise<EventBatch> {
+  async wait(
+    since: number | undefined,
+    matches: EventFilter,
+    timeoutMs: number,
+    types: readonly EventType[] = EVENT_TYPES
+  ): Promise<EventBatch> {
     if (since !== undefined && since > this.lastId) {
       // Waiting on it would ignore every event until the ids caught up.
       throw new Error(`since_event_id ${since} was never issued (the latest is ${this.lastId}); omit it to start over`);
     }
 
-    let batch = this.read(since, matches);
+    let batch = this.read(since, matches, types);
     if (batch.events.length > 0 || batch.missed) return batch;
 
     return new Promise((resolve) => {
@@ -104,7 +126,7 @@ export class EventQueue {
       const onChange = () => {
         // Continue from what was already looked at: events this waiter filtered out may be
         // dropped from the queue while it waits, and that is not a loss.
-        batch = this.read(batch.last_event_id, matches);
+        batch = this.read(batch.last_event_id, matches, types);
         if (batch.events.length > 0 || batch.missed) finish();
       };
       const timer = this.setTimeoutFn(finish, timeoutMs);
@@ -112,15 +134,20 @@ export class EventQueue {
     });
   }
 
-  private read(since: number | undefined, matches: EventFilter): EventBatch {
-    const found = this.events.filter((event) => (since === undefined || event.id > since) && matches(event));
+  private read(since: number | undefined, matches: EventFilter, types: readonly EventType[]): EventBatch {
+    const found = this.events.filter(
+      (event) => (since === undefined || event.id > since) && types.includes(event.type) && matches(event)
+    );
+    const lostThrough = types.includes("module_message")
+      ? Math.max(this.lostThrough, this.moduleMessagesLostThrough)
+      : this.lostThrough;
     const events = found.slice(0, MAX_RETURNED_EVENTS);
     const more = found.length > events.length;
     return {
       events,
       last_event_id: more ? events[events.length - 1].id : this.lastId,
       // Without a cursor the caller has no earlier position to have missed anything since.
-      missed: since !== undefined && since < this.lostThrough,
+      missed: since !== undefined && since < lostThrough,
       more,
     };
   }

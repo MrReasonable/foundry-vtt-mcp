@@ -1,4 +1,5 @@
 import { EventEmitter } from "events";
+import { MAX_BUFFERED_EVENTS } from "../src/core/event-queue.js";
 import { FoundryClient } from "../src/foundry-client.js";
 import { createToolDefinitions, createToolHandler } from "../src/server-tools.js";
 
@@ -120,6 +121,37 @@ describe("wait_for_events", () => {
     expect((await call({ event_types: ["module_message"] })).events).toEqual([
       expect.objectContaining({ module: "XCard", data: { event: "XCard" }, user: "Mara", user_id: MARA }),
     ]);
+  });
+
+  /** One module sending more than the queue holds. */
+  function floodFromModule(ws: TestWebSocket) {
+    for (let i = 0; i <= MAX_BUFFERED_EVENTS; i++) ws.emit("message", `42["module.cursors",{"i":${i}},"${MARA}"]`);
+  }
+
+  test("a module that sends constantly does not push out other events", async () => {
+    const { ws, call } = connected();
+    say(ws, MARA, "first");
+    const { last_event_id } = await call();
+
+    say(ws, MARA, "second");
+    floodFromModule(ws);
+
+    const batch = await call({ since_event_id: last_event_id });
+    expect(batch.events.map((e: any) => e.text)).toEqual(["second"]);
+    // Module messages were dropped, but this caller did not ask for them and lost nothing.
+    expect(batch.missed).toBe(false);
+  });
+
+  test("a caller who asks for module messages is told when some were dropped", async () => {
+    const { ws, call } = connected();
+    say(ws, MARA, "first");
+    const { last_event_id } = await call();
+
+    floodFromModule(ws);
+
+    const batch = await call({ since_event_id: last_event_id, event_types: ["module_message"] });
+    expect(batch.missed).toBe(true);
+    expect(batch.events[0].data).toEqual({ i: 1 });
   });
 
   test("a reconnect ends the wait and reports missed", async () => {

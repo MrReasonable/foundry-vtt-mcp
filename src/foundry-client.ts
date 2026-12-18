@@ -1835,8 +1835,9 @@ export class FoundryClient {
 
     const batch = await this.events.wait(
       since,
-      (event) => types.includes(event.type) && (!userId || event.user_id === userId),
-      EVENT_WAIT_MS
+      (event) => !userId || event.user_id === userId,
+      EVENT_WAIT_MS,
+      types
     );
     if (batch.events.length === 0) return batch;
 
